@@ -7,7 +7,9 @@ RUN_ROOT="$ROOT/.crumple/runs"
 for cmdline in /proc/[0-9]*/cmdline; do
   [[ -r "$cmdline" ]] || continue
   value="$(tr '\0' ' ' < "$cmdline")"
-  if [[ "$value" == *firecracker* && "$value" == *"$RUN_ROOT/"* ]]; then
+  proc_dir="${cmdline%/cmdline}"
+  proc_cwd="$(readlink -f "$proc_dir/cwd" 2>/dev/null || true)"
+  if [[ "$value" == *firecracker* && ( "$value" == *"$RUN_ROOT/"* || "$proc_cwd" == "$RUN_ROOT/"* ) ]]; then
     echo 'ACTIVE_CRUMPLE_FIRECRACKER_PRESENT' >&2
     exit 2
   fi

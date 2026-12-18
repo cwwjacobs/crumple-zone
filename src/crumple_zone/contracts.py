@@ -13,17 +13,27 @@ class ContractViolation(ValueError):
     """Raised when an object does not satisfy its locked contract."""
 
 
-CONTRACT_ROOT = (
-    Path(os.environ["CRUMPLE_REPOSITORY"]).resolve() / "contracts"
-    if "CRUMPLE_REPOSITORY" in os.environ
-    else Path(__file__).resolve().parents[2] / "contracts"
-)
+def resolve_repository_root() -> Path:
+    env_repo = os.environ.get("CRUMPLE_REPOSITORY")
+    if env_repo:
+        return Path(env_repo).resolve()
+    for ancestor in Path(__file__).resolve().parents:
+        if (ancestor / "contracts/event.schema.json").is_file():
+            return ancestor
+    return Path(__file__).resolve().parents[2]
+
+
+def contract_root() -> Path:
+    return resolve_repository_root() / "contracts"
+
+
+CONTRACT_ROOT = contract_root()
 
 
 def load_schema(name: str) -> dict[str, Any]:
     if not re.fullmatch(r"[a-z_]+", name):
         raise ContractViolation("CONTRACT_NAME_INVALID")
-    path = CONTRACT_ROOT / f"{name}.schema.json"
+    path = contract_root() / f"{name}.schema.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 

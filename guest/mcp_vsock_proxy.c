@@ -1,9 +1,9 @@
 #define _GNU_SOURCE
 #include <errno.h>
-#include <linux/vm_sockets.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <sys/socket.h>
+#include <linux/vm_sockets.h>
 #include <unistd.h>
 
 #define HOST_CID 2

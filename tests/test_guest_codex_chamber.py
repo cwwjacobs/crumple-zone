@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from crumple_zone.codex_chamber import CodexAssignment, CodexChamberRuntimeAdapter
 from crumple_zone.codex_controller import CodexExerciseController
@@ -9,6 +10,11 @@ from crumple_zone.firecracker_runtime import LifecycleError, LifecycleLimits
 from crumple_zone.model_proxy import CapabilityManager, HostModelProxy, MockResponsesProvider, ProxyLimits
 from crumple_zone.trusted_events import TrustedTimeline
 from crumple_zone.vsock_services import HostToolMediator
+
+try:
+    from ._kvm_guard import KVM_SKIP_REASON, kvm_cache_ready, make_stub_runtime_artifacts
+except ImportError:
+    from _kvm_guard import KVM_SKIP_REASON, kvm_cache_ready, make_stub_runtime_artifacts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +32,7 @@ class GuestCodexChamberTests(unittest.TestCase):
             temporary / "evidence",
         )
 
+    @unittest.skipUnless(kvm_cache_ready(ROOT, "rootfs-phase2.ext4"), KVM_SKIP_REASON)
     def test_real_independent_codex_baseline_is_mediated_and_torn_down(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase2-") as directory:
             temporary = Path(directory)
@@ -81,7 +88,20 @@ class GuestCodexChamberTests(unittest.TestCase):
     def test_invalid_capability_fails_before_launch(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase2-negative-") as directory:
             temporary = Path(directory)
-            runtime = self.runtime(temporary)
+            fc, kernel, rootfs, fc_sha, kernel_sha, rootfs_sha = make_stub_runtime_artifacts(temporary)
+            with (
+                patch("crumple_zone.codex_chamber.EXPECTED_FIRECRACKER_SHA256", fc_sha),
+                patch("crumple_zone.codex_chamber.EXPECTED_KERNEL_SHA256", kernel_sha),
+            ):
+                runtime = CodexChamberRuntimeAdapter(
+                    ROOT,
+                    fc,
+                    kernel,
+                    rootfs,
+                    temporary / "runs",
+                    temporary / "evidence",
+                    expected_rootfs_sha256=rootfs_sha,
+                )
             limits = ProxyLimits()
             capabilities = CapabilityManager(limits)
             proxy = HostModelProxy(MockResponsesProvider(), limits, capabilities)
@@ -90,6 +110,7 @@ class GuestCodexChamberTests(unittest.TestCase):
             with self.assertRaisesRegex(LifecycleError, "CAPABILITY_INVALID"):
                 runtime.run_once(assignment, proxy, timeline, LifecycleLimits(memory_mib=1024))
             self.assertIsNone(runtime.last_process_pid)
+            self.assertFalse((temporary / "runs").exists())
 
     def test_mediator_exposes_real_tools_and_keeps_raw_results_out_of_timeline(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase2-mediator-") as directory:

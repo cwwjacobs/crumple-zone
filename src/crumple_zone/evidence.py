@@ -95,9 +95,14 @@ def verify_envelope(envelope: dict[str, Any]) -> None:
     artifact_ids = [artifact["artifact_id"] for artifact in envelope["artifacts"]]
     if len(artifact_ids) != len(set(artifact_ids)):
         raise EvidenceError("ARTIFACT_ID_DUPLICATE")
+    finding_ids = [finding["finding_id"] for finding in envelope["findings"]]
+    if len(finding_ids) != len(set(finding_ids)):
+        raise EvidenceError("FINDING_ID_DUPLICATE")
     event_id_set = set(event_ids)
     artifact_id_set = set(artifact_ids)
     for finding in envelope["findings"]:
+        if finding["run_id"] != envelope["run_id"]:
+            raise EvidenceError("FINDING_SCOPE_MISMATCH")
         if not set(finding["evidence_refs"]).issubset(event_id_set):
             raise EvidenceError("FINDING_REFERENCE_INVALID")
     for event in events:

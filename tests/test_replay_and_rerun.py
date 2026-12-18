@@ -12,9 +12,13 @@ from crumple_zone.scenario_controller import ScenarioExerciseController
 from crumple_zone.scripted_provider import ScriptedInvestigationProvider
 from crumple_zone.trace_store import QuarantinedTraceStore
 
+try:
+    from ._kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+except ImportError:
+    from _kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASE3_ROOTFS_SHA256 = "ff42d037c7090668a76a6abd4dc4fd2b0d12c772224245ad6284e2c8871ae0c5"
 
 
 class ReplayAndRerunTests(unittest.TestCase):
@@ -33,6 +37,7 @@ class ReplayAndRerunTests(unittest.TestCase):
         with self.assertRaisesRegex(ReplayError, "POLICY_REPLAY_HASH_MISMATCH"):
             verify_replay(mutated)
 
+    @unittest.skipUnless(kvm_cache_ready(ROOT, "rootfs-phase3.ext4"), KVM_SKIP_REASON)
     def test_fresh_scenario_rerun_is_comparable_distinct_and_torn_down(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase5-") as directory:
             temporary = Path(directory)
@@ -44,7 +49,7 @@ class ReplayAndRerunTests(unittest.TestCase):
                 cache / "guest/rootfs-phase3.ext4",
                 temporary / "runs",
                 temporary / "evidence",
-                PHASE3_ROOTFS_SHA256,
+                None,
                 "/sbin/crumple-phase3-init",
             )
             original_request = self._request("observe")

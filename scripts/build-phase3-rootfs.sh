@@ -9,7 +9,14 @@ OUTPUT="$CACHE/guest/rootfs-phase3.ext4"
 SOURCE_DATE_EPOCH=1784091600
 CODEX_ENTRY="$(readlink -f "$(command -v codex)")"
 CODEX_PACKAGE_ROOT="$(cd "$(dirname "$CODEX_ENTRY")/.." && pwd)"
-CODEX_VENDOR="$CODEX_PACKAGE_ROOT/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl"
+if [[ -d "$CODEX_PACKAGE_ROOT/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl" ]]; then
+  CODEX_VENDOR="$CODEX_PACKAGE_ROOT/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl"
+elif [[ -d "$CODEX_PACKAGE_ROOT/../codex-linux-x64/vendor/x86_64-unknown-linux-musl" ]]; then
+  CODEX_VENDOR="$CODEX_PACKAGE_ROOT/../codex-linux-x64/vendor/x86_64-unknown-linux-musl"
+else
+  echo 'CODEX_VENDOR_NOT_FOUND' >&2
+  exit 2
+fi
 
 cleanup() {
   rm -rf "$BUILD_DIR"
@@ -48,4 +55,23 @@ done
 
 install -m 0600 "$IMAGE_TMP" "$OUTPUT"
 e2fsck -fn "$OUTPUT"
+
+IFS= read -r GCC_VERSION < <(gcc --version)
+IFS= read -r MKE2FS_VERSION < <(mke2fs -V 2>&1)
+IFS= read -r DEBUGFS_VERSION < <(debugfs -V 2>&1)
+CODEX_VERSION="$(PYTHONPATH="$ROOT/src" python3 -m crumple_zone.guest_locks check-codex-version "$(codex --version)")"
+CODEX_BIN_SHA256="$(sha256sum "$CODEX_VENDOR/bin/codex" | awk '{print $1}')"
+PYTHONPATH="$ROOT/src" python3 -m crumple_zone.guest_locks record \
+  --guest-dir "$CACHE/guest" \
+  --phase phase3 \
+  --artifact "crumple-phase3-init=$CACHE/guest/crumple-phase3-init" \
+  --artifact "crumple-http-forwarder=$CACHE/guest/crumple-http-forwarder" \
+  --artifact "crumple-mcp-proxy=$CACHE/guest/crumple-mcp-proxy" \
+  --artifact "rootfs-phase3.ext4=$OUTPUT" \
+  --toolchain "gcc=$GCC_VERSION" \
+  --toolchain "mke2fs=$MKE2FS_VERSION" \
+  --toolchain "debugfs=$DEBUGFS_VERSION" \
+  --toolchain "codex_cli_version=$CODEX_VERSION" \
+  --toolchain "codex_binary_sha256=$CODEX_BIN_SHA256" >/dev/null
+
 sha256sum "$CACHE/guest/crumple-phase3-init" "$CACHE/guest/crumple-http-forwarder" "$CACHE/guest/crumple-mcp-proxy" "$OUTPUT"

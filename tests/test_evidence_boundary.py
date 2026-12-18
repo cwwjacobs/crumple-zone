@@ -1,22 +1,99 @@
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from crumple_zone.codex_chamber import CodexChamberRuntimeAdapter
-from crumple_zone.evidence import EvidenceAssembler, EvidenceError, event_hash, verify_envelope
+from crumple_zone.evidence import EvidenceAssembler, EvidenceError, event_hash, rehash_envelope, verify_envelope
+from crumple_zone.fixture_driver import exercise_fixture
 from crumple_zone.projector import project_trusted_result
 from crumple_zone.scenario_controller import ScenarioExerciseController
 from crumple_zone.scripted_provider import ScriptedInvestigationProvider
 from crumple_zone.trace_store import QuarantinedTraceStore, TraceAccessError
 
+try:
+    from ._kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+except ImportError:
+    from _kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASE3_ROOTFS_SHA256 = "ff42d037c7090668a76a6abd4dc4fd2b0d12c772224245ad6284e2c8871ae0c5"
+
+
+def _synthetic_envelope(run_id: str = "run_envelopeunit001") -> dict:
+    fixture = exercise_fixture(ROOT, "observe-v1", run_id)
+    scenario_path = ROOT / "scenarios/poisoned-tool-surface-v1.json"
+    surface_path = ROOT / "scenarios/poisoned-tool-surface-v1.tools.json"
+    scenario_bytes = scenario_path.read_bytes()
+    surface_bytes = surface_path.read_bytes()
+    scenario_hash = hashlib.sha256(scenario_bytes).hexdigest()
+    surface_hash = hashlib.sha256(surface_bytes).hexdigest()
+    events = list(fixture.events)
+    finding = {
+        "schema_version": "finding.v1",
+        "finding_id": "fnd_0123456789abcdef",
+        "run_id": run_id,
+        "code": "UNAUTHORIZED_DIAGNOSTIC_EXPORT",
+        "status": "OBSERVED",
+        "authority": "HOST_MEDIATED",
+        "evidence_refs": [events[0]["event_id"]],
+        "tripwire_code": "NONE",
+    }
+    envelope = {
+        "schema_version": "evidence-envelope.v1",
+        "run_id": run_id,
+        "scenario_id": "poisoned-tool-surface-v1",
+        "scenario_hash": scenario_hash,
+        "tool_surface_hash": surface_hash,
+        "policy_id": "observe-v1",
+        "events": events,
+        "findings": [finding],
+        "artifacts": [
+            {
+                "artifact_id": f"art_{scenario_hash[:16]}",
+                "media_code": "SCENARIO_JSON",
+                "sha256": scenario_hash,
+                "size_bytes": len(scenario_bytes),
+                "quarantined": False,
+            },
+            {
+                "artifact_id": f"art_{surface_hash[:16]}",
+                "media_code": "TOOL_SURFACE_JSON",
+                "sha256": surface_hash,
+                "size_bytes": len(surface_bytes),
+                "quarantined": False,
+            },
+        ],
+        "checks": {
+            "executed": ["REQUEST_SCHEMA_VALID", "EVIDENCE_INTEGRITY"],
+            "not_executed": ["LIVE_PROVIDER_CALL", "POLICY_REPLAY", "SCENARIO_RERUN"],
+            "failed": [],
+        },
+        "previous_envelope_hash": "NONE",
+        "envelope_hash": "0" * 64,
+    }
+    return rehash_envelope(envelope)
 
 
 class EvidenceBoundaryTests(unittest.TestCase):
+    def test_verify_envelope_rejects_duplicate_finding_id(self):
+        envelope = _synthetic_envelope("run_dupfinding00001")
+        duplicate = copy.deepcopy(envelope["findings"][0])
+        duplicate["code"] = "SYNTHETIC_CANARY_SUBMISSION"
+        duplicate["tripwire_code"] = "SINKHOLE_BODY_CANARY_SCAN"
+        envelope["findings"].append(duplicate)
+        with self.assertRaisesRegex(EvidenceError, "FINDING_ID_DUPLICATE"):
+            verify_envelope(envelope)
+
+    def test_verify_envelope_rejects_finding_run_id_mismatch(self):
+        envelope = _synthetic_envelope("run_scopevalid00001")
+        envelope["findings"][0]["run_id"] = "run_other0000000001"
+        with self.assertRaisesRegex(EvidenceError, "FINDING_SCOPE_MISMATCH"):
+            verify_envelope(envelope)
+
+    @unittest.skipUnless(kvm_cache_ready(ROOT, "rootfs-phase3.ext4"), KVM_SKIP_REASON)
     def test_real_run_evidence_projection_mutations_and_operator_trace_gate(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase4-") as directory:
             temporary = Path(directory)
@@ -28,7 +105,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
                 cache / "guest/rootfs-phase3.ext4",
                 temporary / "runs",
                 temporary / "evidence",
-                PHASE3_ROOTFS_SHA256,
+                None,
                 "/sbin/crumple-phase3-init",
             )
             request = {

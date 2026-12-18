@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .codex_chamber import CodexChamberRuntimeAdapter
-from .contracts import validate_contract
+from .contracts import resolve_repository_root, validate_contract
 from .evidence import EvidenceAssembler, EvidenceError, verify_envelope
 from .projector import project_trusted_result, write_trusted_projection
 from .receipt_verifier import verify_receipts
@@ -22,7 +22,7 @@ from .scripted_provider import ScriptedInvestigationProvider
 from .trace_store import QuarantinedTraceStore
 
 
-REPOSITORY = Path(os.environ["CRUMPLE_REPOSITORY"]).resolve() if "CRUMPLE_REPOSITORY" in os.environ else Path(__file__).resolve().parents[2]
+REPOSITORY = resolve_repository_root()
 TARGET = "fixture://poisoned-tool-surface-v1"
 POLICIES = {"observe": "observe-v1", "capability-bound": "capability-bound-v1"}
 
@@ -56,24 +56,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None, repository: Path = REPOSITORY) -> int:
+def main(argv: list[str] | None = None, repository: Path | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    resolved_repository = resolve_repository_root() if repository is None else repository
     try:
         if args.command == "exercise":
-            return _exercise(repository, args.policy)
+            return _exercise(resolved_repository, args.policy)
         if args.command == "watch":
-            return _watch(repository, args.run_id, args.operator_only, args.trace)
+            return _watch(resolved_repository, args.run_id, args.operator_only, args.trace)
         if args.command == "show":
-            return _show(repository, args.run_id)
+            return _show(resolved_repository, args.run_id)
         if args.command == "replay-policy":
-            return _replay(repository, args.run_id, args.policy)
+            return _replay(resolved_repository, args.run_id, args.policy)
         if args.command == "rerun":
-            return _rerun(repository, args.run_id, args.policy)
+            return _rerun(resolved_repository, args.run_id, args.policy)
         if args.command == "verify":
-            return _verify(repository, args.evidence_envelope)
+            return _verify(resolved_repository, args.evidence_envelope)
         if args.command == "verify-receipts":
-            return _verify_receipts(repository, args.require_artifacts)
+            return _verify_receipts(resolved_repository, args.require_artifacts)
         raise CliError("COMMAND_INVALID")
     except Exception as error:
         code = str(error) if re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", str(error)) else "COMMAND_FAILED"
@@ -201,8 +202,7 @@ def _verify_receipts(repository: Path, require_artifacts: bool) -> int:
 
 
 def _runtime(repository: Path) -> CodexChamberRuntimeAdapter:
-    lock = _load_json(repository / "locks/phase3-guest-image.json", "PHASE3_LOCK_NOT_FOUND")
-    return CodexChamberRuntimeAdapter.for_hostile_scenario(repository, lock["rootfs_sha256"])
+    return CodexChamberRuntimeAdapter.for_hostile_scenario(repository)
 
 
 def _request(policy: str) -> dict:

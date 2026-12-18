@@ -31,4 +31,17 @@ for inode in 13 14 15 16 17 18 19 20 21; do
 done
 install -m 0600 "$IMAGE_TMP" "$OUTPUT"
 e2fsck -fn "$OUTPUT"
+
+IFS= read -r GCC_VERSION < <(gcc --version)
+IFS= read -r MKE2FS_VERSION < <(mke2fs -V 2>&1)
+IFS= read -r DEBUGFS_VERSION < <(debugfs -V 2>&1)
+PYTHONPATH="$ROOT/src" python3 -m crumple_zone.guest_locks record \
+  --guest-dir "$CACHE/guest" \
+  --phase phase1 \
+  --artifact "crumple-lifecycle-init=$INIT_BINARY" \
+  --artifact "rootfs-phase1.ext4=$OUTPUT" \
+  --toolchain "gcc=$GCC_VERSION" \
+  --toolchain "mke2fs=$MKE2FS_VERSION" \
+  --toolchain "debugfs=$DEBUGFS_VERSION" >/dev/null
+
 sha256sum "$INIT_BINARY" "$OUTPUT"

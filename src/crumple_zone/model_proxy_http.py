@@ -18,14 +18,24 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         proxy: HostModelProxy = self.server.proxy  # type: ignore[attr-defined]
         try:
-            length = int(self.headers.get("Content-Length", "-1"))
-            if length < 0 or length > proxy.limits.max_request_bytes:
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None:
+                raise ProxyRejection("REQUEST_HTTP_INVALID")
+            try:
+                length = int(raw_length)
+            except ValueError as exc:
+                raise ProxyRejection("REQUEST_HTTP_INVALID") from exc
+            if length < 0:
+                raise ProxyRejection("REQUEST_HTTP_INVALID")
+            if length > proxy.limits.max_request_bytes:
                 raise ProxyRejection("REQUEST_TOO_LARGE")
             authorization = self.headers.get("Authorization", "")
             if not authorization.startswith("Bearer "):
                 raise ProxyRejection("CAPABILITY_INVALID")
             token = authorization.removeprefix("Bearer ")
             body = self.rfile.read(length)
+            if len(body) != length:
+                raise ProxyRejection("REQUEST_HTTP_INVALID")
             response = proxy.handle(self.path, token, body)
             self.send_response(response.status)
             self.send_header("Content-Type", response.content_type)
@@ -35,12 +45,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(response.body)
         except ProxyRejection as rejection:
             body = json.dumps({"error": {"code": rejection.code}}, separators=(",", ":")).encode()
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                return
 
     def log_message(self, _format: str, *_args) -> None:
         return

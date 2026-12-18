@@ -15,7 +15,7 @@ class CodexProxySeamTests(unittest.TestCase):
     def test_installed_codex_exec_uses_only_run_capability(self):
         codex = shutil.which("codex")
         if codex is None:
-            self.fail("CODEX_CLI_NOT_INSTALLED")
+            self.skipTest("CODEX_CLI_NOT_INSTALLED")
         limits = ProxyLimits(max_requests=4, ttl_seconds=60)
         capabilities = CapabilityManager(limits)
         provider = MockResponsesProvider()
