@@ -12,11 +12,14 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Protocol
+
+from .guest_locks import GuestLockError, resolve_expected_rootfs_sha256
 
 
 FIRECRACKER_RUNTIME_INTERFACE_VERSION = "firecracker-runtime.v1"
@@ -126,12 +129,17 @@ class FirecrackerRuntimeAdapter:
         base_rootfs: Path,
         runtime_root: Path,
         evidence_root: Path,
+        *,
+        expected_rootfs_sha256: str | None = None,
+        reference_lock_path: Path | None = None,
     ):
         self.firecracker_binary = firecracker_binary.resolve()
         self.kernel_image = kernel_image.resolve()
         self.base_rootfs = base_rootfs.resolve()
         self.runtime_root = runtime_root.resolve()
         self.evidence_root = evidence_root.resolve()
+        self.expected_rootfs_sha256 = expected_rootfs_sha256
+        self.reference_lock_path = reference_lock_path.resolve() if reference_lock_path is not None else None
         self.last_process_pid: int | None = None
         self._validate_artifacts()
 
@@ -145,6 +153,7 @@ class FirecrackerRuntimeAdapter:
             base_rootfs=cache / "guest/rootfs-phase1.ext4",
             runtime_root=root / ".crumple/runs",
             evidence_root=root / ".crumple/evidence",
+            reference_lock_path=root / "locks/phase1-guest-image.json",
         )
 
     def run_once(self, assignment: ChamberAssignment, limits: LifecycleLimits = LifecycleLimits()) -> LifecycleResult:
@@ -156,12 +165,12 @@ class FirecrackerRuntimeAdapter:
         if run_directory.exists():
             raise LifecycleError("RUN_DIRECTORY_ALREADY_EXISTS")
         run_directory.mkdir(mode=0o700)
-        rootfs = run_directory / "rootfs.ext4"
-        api_socket = run_directory / "firecracker.api.sock"
-        vsock_prefix = run_directory / "v.sock"
+        socket_directory = run_directory
+        api_socket = socket_directory / "firecracker.api.sock"
+        vsock_prefix = socket_directory / "v.sock"
         lifecycle_socket = Path(f"{vsock_prefix}_{LIFECYCLE_PORT}")
+        rootfs = run_directory / "rootfs.ext4"
         evidence_directory = self.evidence_root / assignment.run_id / "quarantine"
-        evidence_directory.mkdir(parents=True, exist_ok=False)
         quarantined_log = evidence_directory / "firecracker.log"
         challenge = secrets.token_hex(16)
         process: subprocess.Popen[bytes] | None = None
@@ -177,6 +186,11 @@ class FirecrackerRuntimeAdapter:
         original_error: BaseException | None = None
         events = [LifecycleEvent("RUN_ACCEPTED", "HOST_ENFORCED", 0)]
         try:
+            evidence_directory.mkdir(parents=True, exist_ok=False)
+            socket_directory = _allocate_socket_directory(run_directory)
+            api_socket = socket_directory / "firecracker.api.sock"
+            vsock_prefix = socket_directory / "v.sock"
+            lifecycle_socket = Path(f"{vsock_prefix}_{LIFECYCLE_PORT}")
             shutil.copyfile(self.base_rootfs, rootfs)
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(str(lifecycle_socket))
@@ -243,8 +257,15 @@ class FirecrackerRuntimeAdapter:
             if process_gone:
                 events.append(LifecycleEvent("CHAMBER_STOPPED", "HOST_ENFORCED", int((time.monotonic() - started) * 1000)))
             shutil.rmtree(run_directory, ignore_errors=False)
+            if socket_directory != run_directory and socket_directory.exists():
+                shutil.rmtree(socket_directory, ignore_errors=False)
             run_directory_gone = not run_directory.exists()
-            sockets_gone = not api_socket.exists() and not lifecycle_socket.exists() and not vsock_prefix.exists()
+            sockets_gone = (
+                not api_socket.exists()
+                and not lifecycle_socket.exists()
+                and not vsock_prefix.exists()
+                and (socket_directory == run_directory or not socket_directory.exists())
+            )
 
         log_hash = hashlib.sha256(quarantined_log.read_bytes()).hexdigest() if quarantined_log.exists() else "0" * 64
         teardown = process_gone and run_directory_gone and sockets_gone
@@ -280,12 +301,25 @@ class FirecrackerRuntimeAdapter:
         for path, code, expected_hash in (
             (self.firecracker_binary, "FIRECRACKER_BINARY_MISSING", EXPECTED_FIRECRACKER_SHA256),
             (self.kernel_image, "GUEST_KERNEL_MISSING", EXPECTED_KERNEL_SHA256),
-            (self.base_rootfs, "BASE_ROOTFS_MISSING", EXPECTED_PHASE1_ROOTFS_SHA256),
         ):
             if not path.is_file():
                 raise LifecycleError(code)
             if _sha256_file(path) != expected_hash:
                 raise LifecycleError(code.removesuffix("_MISSING") + "_HASH_MISMATCH")
+        if not self.base_rootfs.is_file():
+            raise LifecycleError("BASE_ROOTFS_MISSING")
+        expected_rootfs = self.expected_rootfs_sha256
+        if expected_rootfs is None:
+            try:
+                expected_rootfs = resolve_expected_rootfs_sha256(
+                    self.base_rootfs,
+                    reference_lock_path=self.reference_lock_path,
+                    fallback_sha256=EXPECTED_PHASE1_ROOTFS_SHA256,
+                )
+            except GuestLockError as error:
+                raise LifecycleError(error.code) from error
+        if _sha256_file(self.base_rootfs) != expected_rootfs:
+            raise LifecycleError("BASE_ROOTFS_HASH_MISMATCH")
 
 
 def _configure_vm(api_socket: Path, kernel: Path, rootfs: Path, vsock_prefix: Path, limits: LifecycleLimits) -> None:
@@ -459,6 +493,16 @@ def _validate_limits(limits: LifecycleLimits) -> None:
         raise LifecycleError("OUTPUT_LIMIT_INVALID")
     if not 16 <= limits.process_limit <= 256:
         raise LifecycleError("PROCESS_LIMIT_INVALID")
+
+
+def _allocate_socket_directory(run_directory: Path) -> Path:
+    longest_candidate = max(
+        len(str(run_directory / "firecracker.api.sock").encode("utf-8")),
+        len(str(run_directory / "v.sock_5003").encode("utf-8")),
+    )
+    if longest_candidate < 100:
+        return run_directory
+    return Path(tempfile.mkdtemp(prefix="cz-"))
 
 
 def _sha256_file(path: Path) -> str:

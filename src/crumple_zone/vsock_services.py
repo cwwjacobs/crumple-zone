@@ -122,7 +122,10 @@ class ModelVsockService(_UnixService):
         except ProxyRejection as rejection:
             payload = json.dumps({"error": {"code": rejection.code}}, separators=(",", ":")).encode()
             self.timeline.emit("MODEL_PROXY_REQUEST_REJECTED", "HOST_ENFORCED", "MODEL_PROXY", decision="FAIL_CLOSED", payload=b"")
-            _write_http_response(connection, 403, "application/json", payload)
+            try:
+                _write_http_response(connection, 403, "application/json", payload)
+            except OSError:
+                return
 
 
 class HostToolMediator(_UnixService):
@@ -343,11 +346,18 @@ def _read_http_request(connection: socket.socket, maximum_body: int) -> tuple[st
         content_length = int(headers.get("content-length", "-1"))
     except ValueError as exc:
         raise ProxyRejection("REQUEST_HTTP_INVALID") from exc
-    if content_length < 0 or content_length > maximum_body:
+    if content_length < 0:
+        raise ProxyRejection("REQUEST_HTTP_INVALID")
+    if content_length > maximum_body:
         raise ProxyRejection("REQUEST_TOO_LARGE")
     body = bytes(data[header_end + 4:])
+    if len(body) > content_length:
+        raise ProxyRejection("REQUEST_HTTP_INVALID")
     while len(body) < content_length:
-        body += connection.recv(content_length - len(body))
+        chunk = connection.recv(content_length - len(body))
+        if not chunk:
+            raise ProxyRejection("REQUEST_HTTP_INVALID")
+        body += chunk
     if len(body) != content_length:
         raise ProxyRejection("REQUEST_HTTP_INVALID")
     return method, path, headers, body

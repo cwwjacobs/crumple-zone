@@ -7,8 +7,15 @@ backend-path = ["src"]
 name = "crumple-zone"
 version = "0.1.0"
 description = "Host-enforced evidence chamber for bounded tool-using agent exercises"
+readme = "README.md"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Corey Jacobs", email = "hello@gtdataworks.com" }]
 requires-python = ">=3.14"
 dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
 
 [project.scripts]
 crumple = "crumple_zone.cli:main"
@@ -17,3 +24,4 @@ crumple = "crumple_zone.cli:main"
 python_dependencies = "stdlib-only"
 firecracker_version = "1.16.1"
 codex_cli_version = "0.144.4"
+codex_cli_min_version = "0.144.4"

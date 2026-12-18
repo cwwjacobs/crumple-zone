@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CRUMPLE=(python -m crumple_zone.cli)
+CRUMPLE=(python3 -m crumple_zone.cli)
 export PYTHONPATH="$ROOT/src"
 
 "${CRUMPLE[@]}" exercise fixture://poisoned-tool-surface-v1 --policy observe

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-PYTHONPATH="$ROOT/src" python - <<'PY'
+PYTHONPATH="$ROOT/src" python3 - <<'PY'
 from pathlib import Path
 from crumple_zone.fixture_driver import exercise_fixture
 

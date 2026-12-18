@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from .contracts import ContractViolation, validate_contract
+from .guest_locks import GuestLockError, LOCAL_GUEST_LOCK_FILENAME, load_local_guest_lock
 
 
 class ReceiptVerificationError(RuntimeError):
@@ -29,6 +30,7 @@ def verify_receipts(repository: Path, *, require_artifacts: bool = False) -> dic
         raise ReceiptVerificationError("RECEIPTS_NOT_FOUND")
     phases = []
     checked_artifacts = 0
+    local_guest_artifacts = 0
     missing_artifacts = 0
     superseded_artifacts = 0
     for path in paths:
@@ -46,6 +48,9 @@ def verify_receipts(repository: Path, *, require_artifacts: bool = False) -> dic
                     raise ReceiptVerificationError("RECEIPT_ARTIFACT_MISSING")
                 continue
             if _sha256(candidate) != artifact["sha256"]:
+                if _matches_local_guest_lock(root, relative, candidate):
+                    local_guest_artifacts += 1
+                    continue
                 if _historically_mutable(relative):
                     superseded_artifacts += 1
                     continue
@@ -64,6 +69,7 @@ def verify_receipts(repository: Path, *, require_artifacts: bool = False) -> dic
         "status": "VERIFIED",
         "receipt_count": len(paths),
         "artifact_hashes_checked": checked_artifacts,
+        "local_guest_artifacts_verified": local_guest_artifacts,
         "artifacts_not_present": missing_artifacts,
         "artifacts_superseded_by_later_phase": superseded_artifacts,
         "require_artifacts": require_artifacts,
@@ -101,6 +107,19 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _matches_local_guest_lock(root: Path, relative: Path, candidate: Path) -> bool:
+    if not relative.as_posix().startswith(".crumple/cache/guest/"):
+        return False
+    try:
+        local_lock = load_local_guest_lock(root / ".crumple/cache/guest" / LOCAL_GUEST_LOCK_FILENAME)
+    except GuestLockError as error:
+        raise ReceiptVerificationError(error.code) from error
+    if local_lock is None:
+        return False
+    expected = local_lock["artifacts"].get(relative.name)
+    return expected is not None and _sha256(candidate) == expected
 
 
 def _historically_mutable(relative: Path) -> bool:

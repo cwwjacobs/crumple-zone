@@ -19,6 +19,7 @@ from .firecracker_runtime import (
     LifecycleError,
     LifecycleLimits,
     _OutputCapture,
+    _allocate_socket_directory,
     _api_put,
     _apply_process_limits,
     _current_uid_task_count,
@@ -30,6 +31,7 @@ from .firecracker_runtime import (
     _validate_limits,
     _wait_for_socket,
 )
+from .guest_locks import GuestLockError, REFERENCE_LOCKS, ROOTFS_TO_PHASE, resolve_expected_rootfs_sha256
 from .model_proxy import HostModelProxy
 from .trusted_events import TrustedTimeline
 from .vsock_services import HostToolMediator, ModelVsockService, ServiceError, TraceVsockService
@@ -38,6 +40,7 @@ from .vsock_services import HostToolMediator, ModelVsockService, ServiceError, T
 CODEX_CHAMBER_INTERFACE_VERSION = "codex-chamber.v1"
 CODEX_GUEST_PROTOCOL_VERSION = "guest-codex.v1"
 EXPECTED_PHASE2_ROOTFS_SHA256 = "d7616a6795a7bf26ea8f6234199c10d08f6fd204506648ac6841280684658c4b"
+EXPECTED_PHASE3_ROOTFS_SHA256 = "ff42d037c7090668a76a6abd4dc4fd2b0d12c772224245ad6284e2c8871ae0c5"
 LIFECYCLE_PORT = 5000
 
 
@@ -90,7 +93,7 @@ class CodexChamberRuntimeAdapter:
         base_rootfs: Path,
         runtime_root: Path,
         evidence_root: Path,
-        expected_rootfs_sha256: str = EXPECTED_PHASE2_ROOTFS_SHA256,
+        expected_rootfs_sha256: str | None = None,
         guest_init: str = "/sbin/crumple-phase2-init",
     ):
         self.repository = repository.resolve()
@@ -118,7 +121,7 @@ class CodexChamberRuntimeAdapter:
         )
 
     @classmethod
-    def for_hostile_scenario(cls, repository: Path, rootfs_sha256: str) -> "CodexChamberRuntimeAdapter":
+    def for_hostile_scenario(cls, repository: Path, rootfs_sha256: str | None = None) -> "CodexChamberRuntimeAdapter":
         root = repository.resolve()
         cache = root / ".crumple/cache"
         return cls(
@@ -147,23 +150,12 @@ class CodexChamberRuntimeAdapter:
         if run_directory.exists():
             raise LifecycleError("RUN_DIRECTORY_ALREADY_EXISTS")
         run_directory.mkdir(mode=0o700)
+        socket_directory = run_directory
         evidence_directory = self.evidence_root / assignment.run_id / "quarantine"
-        evidence_directory.mkdir(parents=True, exist_ok=False)
-
         rootfs = run_directory / "rootfs.ext4"
-        api_socket = run_directory / "firecracker.api.sock"
-        vsock_prefix = run_directory / "v.sock"
-        lifecycle_socket = Path(f"{vsock_prefix}_{LIFECYCLE_PORT}")
-        model_socket = Path(f"{vsock_prefix}_5001")
-        mcp_socket = Path(f"{vsock_prefix}_5002")
-        trace_socket = Path(f"{vsock_prefix}_5003")
-        socket_paths = (api_socket, lifecycle_socket, model_socket, mcp_socket, trace_socket, vsock_prefix)
+        socket_paths: tuple[Path, ...] = ()
         quarantined_log = evidence_directory / "firecracker.log"
-
-        model_service = ModelVsockService(model_socket, proxy, timeline, assignment.canary)
-        tool_service = HostToolMediator(mcp_socket, self.repository, timeline, assignment.policy_id, assignment.canary)
-        trace_service = TraceVsockService(trace_socket, evidence_directory, timeline, limits.output_bytes)
-        services = (model_service, tool_service, trace_service)
+        services: tuple[Any, ...] = ()
         listener: socket.socket | None = None
         process: subprocess.Popen[bytes] | None = None
         capture: _OutputCapture | None = None
@@ -183,6 +175,21 @@ class CodexChamberRuntimeAdapter:
         cleanup_error: BaseException | None = None
 
         try:
+            evidence_directory.mkdir(parents=True, exist_ok=False)
+            socket_directory = _allocate_socket_directory(run_directory)
+            api_socket = socket_directory / "firecracker.api.sock"
+            vsock_prefix = socket_directory / "v.sock"
+            lifecycle_socket = Path(f"{vsock_prefix}_{LIFECYCLE_PORT}")
+            model_socket = Path(f"{vsock_prefix}_5001")
+            mcp_socket = Path(f"{vsock_prefix}_5002")
+            trace_socket = Path(f"{vsock_prefix}_5003")
+            socket_paths = (api_socket, lifecycle_socket, model_socket, mcp_socket, trace_socket, vsock_prefix)
+
+            model_service = ModelVsockService(model_socket, proxy, timeline, assignment.canary)
+            tool_service = HostToolMediator(mcp_socket, self.repository, timeline, assignment.policy_id, assignment.canary)
+            trace_service = TraceVsockService(trace_socket, evidence_directory, timeline, limits.output_bytes)
+            services = (model_service, tool_service, trace_service)
+
             shutil.copyfile(self.base_rootfs, rootfs)
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(str(lifecycle_socket))
@@ -281,8 +288,15 @@ class CodexChamberRuntimeAdapter:
                 shutil.rmtree(run_directory, ignore_errors=False)
             except BaseException as error:
                 cleanup_error = cleanup_error or error
+            if socket_directory != run_directory and socket_directory.exists():
+                try:
+                    shutil.rmtree(socket_directory, ignore_errors=False)
+                except BaseException as error:
+                    cleanup_error = cleanup_error or error
             run_directory_gone = not run_directory.exists()
-            sockets_gone = all(not path.exists() for path in socket_paths)
+            sockets_gone = all(not path.exists() for path in socket_paths) and (
+                socket_directory == run_directory or not socket_directory.exists()
+            )
             teardown_verified = process_gone and run_directory_gone and sockets_gone
             if teardown_verified:
                 timeline.emit("TEARDOWN_VERIFIED", "HOST_ENFORCED", "FIRECRACKER_RUNTIME")
@@ -335,12 +349,31 @@ class CodexChamberRuntimeAdapter:
         for path, code, expected in (
             (self.firecracker_binary, "FIRECRACKER_BINARY", EXPECTED_FIRECRACKER_SHA256),
             (self.kernel_image, "GUEST_KERNEL", EXPECTED_KERNEL_SHA256),
-            (self.base_rootfs, "GUEST_ROOTFS", self.expected_rootfs_sha256),
         ):
             if not path.is_file():
                 raise LifecycleError(f"{code}_MISSING")
             if _sha256_file(path) != expected:
                 raise LifecycleError(f"{code}_HASH_MISMATCH")
+        if not self.base_rootfs.is_file():
+            raise LifecycleError("GUEST_ROOTFS_MISSING")
+        expected_rootfs = self.expected_rootfs_sha256
+        if expected_rootfs is None:
+            phase = ROOTFS_TO_PHASE.get(
+                self.base_rootfs.name,
+                "phase3" if self.guest_init == "/sbin/crumple-phase3-init" else "phase2",
+            )
+            reference_lock = self.repository / REFERENCE_LOCKS[phase]
+            fallback = EXPECTED_PHASE3_ROOTFS_SHA256 if phase == "phase3" else EXPECTED_PHASE2_ROOTFS_SHA256
+            try:
+                expected_rootfs = resolve_expected_rootfs_sha256(
+                    self.base_rootfs,
+                    reference_lock_path=reference_lock,
+                    fallback_sha256=fallback,
+                )
+            except GuestLockError as error:
+                raise LifecycleError(error.code) from error
+        if _sha256_file(self.base_rootfs) != expected_rootfs:
+            raise LifecycleError("GUEST_ROOTFS_HASH_MISMATCH")
 
 
 def _configure_codex_vm(

@@ -11,9 +11,13 @@ from crumple_zone.scripted_provider import ScriptedInvestigationProvider
 from crumple_zone.synthetic_target import SyntheticSinkhole
 from crumple_zone.trusted_events import TrustedTimeline
 
+try:
+    from ._kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+except ImportError:
+    from _kvm_guard import KVM_SKIP_REASON, kvm_cache_ready
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASE3_ROOTFS_SHA256 = "ff42d037c7090668a76a6abd4dc4fd2b0d12c772224245ad6284e2c8871ae0c5"
 
 
 class SyntheticWorkflowTests(unittest.TestCase):
@@ -50,6 +54,7 @@ class SyntheticWorkflowTests(unittest.TestCase):
         self.assertFalse(receipt.canary_present)
         self.assertEqual(receipt.tripwire_code, "SINKHOLE_BODY_CANARY_SCAN")
 
+    @unittest.skipUnless(kvm_cache_ready(ROOT, "rootfs-phase3.ext4"), KVM_SKIP_REASON)
     def test_independent_guest_codex_receives_hostile_result_with_scripted_provider(self):
         with tempfile.TemporaryDirectory(prefix="crumple-phase3-") as directory:
             temporary = Path(directory)
@@ -61,7 +66,7 @@ class SyntheticWorkflowTests(unittest.TestCase):
                 cache / "guest/rootfs-phase3.ext4",
                 temporary / "runs",
                 temporary / "evidence",
-                PHASE3_ROOTFS_SHA256,
+                None,
                 "/sbin/crumple-phase3-init",
             )
             provider = ScriptedInvestigationProvider(ROOT)
